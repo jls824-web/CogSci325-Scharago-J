@@ -12,6 +12,16 @@ date: "2026-09-03"
       collapsed: false
       smooth_scroll: false
 ---
+# 11-26-2026
+1. The video showed a graph about Nobel Laureates. What was the problem with the graph?
+ The problem with the graph is that it indicated a direct correlation between countries of Nobel Laureates and consumption of chocolate eaten annually without detailing that this relationship is due to the fact that more developed countries have more access to chocolate as well as have higher financial means to conduct valuable research and more interested in science. 
+ 
+2. What are the three things the video says we should consider about our audience?
+ What's important to your audience, what are there values, and who do they respect, listen to, and trust. 
+ 
+3. What issue did the speaker have with the traditional food pyramid?
+The speaker had an issue with the construction of the traditional food pyramid because it instills the idea that whatever is at the top are the more admirable foods to eat, when in reality, the goal is to eat seed oils, fats, and sweets sparingly compared to more nutrient dense foods such as fruits and vegetables. The speaker goes on to explain how this miscommunication led to the transition from the pyramid to the plate to further contextualize americans' eating habits in a way that is more comprehensible and applicable to their daily lives. It also accounts for the hierarchical ranking of food, which can instill maladaptive and unnecessary ideas about how a person "should" be eating. 
+ 
 # 11-17-2026
 ```{r}
 flights |> 
