@@ -1,0 +1,43 @@
+---
+title: "ICMA 12-1-2026"
+output: html_document
+date: "2026-12-01"
+---
+
+```{r}
+library(shiny)
+library(tidyverse)
+library(plotly)
+library(palmerpenguins)
+```
+```{r}
+view(penguins)
+```
+
+```{r}
+p <- peng |>
+  ggplot(aes(x = bill_length_mm, y = body_mass_g, color = species)) +
+  geom_point(alpha = .7) +
+  labs(x = "Bill length (mm)", y = "Body mass (g)")
+```
+```{r}
+ggplotly(p)
+```
+```{r}
+p2 <- peng |>
+  ggplot(aes(x = bill_length_mm, y = body_mass_g, color = species,
+             text = paste0("Flipper Length: ", flipper_length_mm, "<br>Year: ", year))) +
+  geom_point(alpha = .7)
+
+ggplotly(p2)
+```
+
+```{r}
+penguins |>
+  plot_ly(x = year, y = body_mass_g, color = species,
+          type = "scatter", mode = "lines",
+          marker = list(size = 15)) |>
+  layout(xaxis = list(title = "Year"),
+         yaxis = list(title = "Flipper Length Per Month"))
+ggplotly( peng, tooltip = c("x", "y"))
+```
