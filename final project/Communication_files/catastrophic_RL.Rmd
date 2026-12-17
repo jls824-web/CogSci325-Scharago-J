@@ -1,0 +1,629 @@
+---
+title: "Catastrophic RL simulations"
+output:
+  html_notebook
+
+---
+
+Load libraries
+
+```{r}
+library('ggplot2')
+library('tidyverse')
+library('patchwork')
+library('cmdstanr')
+library('boot')
+```
+
+Define wd and number of hypothetical participants
+```{r}
+workingdir='C:/Users/apike/OneDrive - University College London/Catastrophising/bandit - Mia/'
+source(paste0(workingdir,'confusion_matrix.R'))
+
+nsub=211
+#nsub=nsub*2 #double
+```
+
+Load in task spreadsheet
+
+```{r}
+task_spreadsheet<-read.csv(paste0(workingdir,'bandit_spreadsheet_v4.csv'))
+task_spreadsheet<-task_spreadsheet%>% 
+  filter(display=='Trial')%>%
+  select(randomise_blocks,ANSWER)%>%
+  mutate(correct=recode(ANSWER,'RestaurantAR.jpg'=1,'RestaurantBG.jpg'=2,'RestaurantCY.jpg'=3,'RestaurantDB.jpg'=4))
+
+blocklength=sum(task_spreadsheet$randomise_blocks==1)
+
+task<-vector()
+
+for (b in 1:max(task_spreadsheet$randomise_blocks)){
+  idx<-(blocklength*(b-1)+1):(blocklength*b)
+  task[idx]<-sample(task_spreadsheet$correct[task_spreadsheet$randomise_blocks==b])
+}
+#task<-bind_rows(task,task) #double length
+
+ntrials<-length(task)
+
+ggplot(task_spreadsheet,aes(x=ANSWER))+
+  geom_histogram(stat='count')
+
+```
+Standard learning
+
+```{r}
+#task$correct<-sample(rep(c(1,1,1,2),length(task$correct)/4))
+
+testmodel='1lr1t'
+lr<-rbeta(nsub,1,1)
+temp<-rgamma(nsub,5,1)
+
+choices<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+outcome<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+
+for (p in 1:nsub){
+  Q<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  Prob<-matrix(NA,nrow=ntrials,ncol=4) #makes a blank matrix which is ntrials * nstim (four-armed bandit so 4 stimuli)
+  
+  Q[1,]<-0 #initialise values at 0
+  
+  for (t in 1:ntrials){
+    Prob[t,]<-exp(Q[t,]*temp[p])/sum(exp(Q[t,]*temp[p]))#does the softmax
+    
+    choices[t,p]<-sample(c(1:4),size=1,prob=Prob[t,])
+    
+    outcome[t,p]<-ifelse(choices[t,p]==task[t],1,-1)
+    
+    Q[t+1,]<-Q[t,] #updates all values to what they were on the previous trial
+    Q[t+1,choices[t,p]] <- Q[t,choices[t,p]] + lr[p] * (outcome[t,p] - Q[t,choices[t,p]])
+  }
+}
+
+data<-list(ntrials=ntrials,
+                   nsub=nsub,
+                   nstim=4,
+                   includeTrial = rep(1,ntrials),
+                   outcome=outcome,
+                   choices=choices)
+
+ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+```
+
+Plot standard learning (just does this for the last participant, which doesn't matter)
+
+```{r}
+choice1<-ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+Q<-data.frame(Q)
+
+q1<-ggplot(Q,aes(x=1:(ntrials+1)))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='Stimulus value',title='Standard RL')
+
+Prob<-data.frame(Prob)
+
+prob1<-ggplot(Prob,aes(x=1:ntrials))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='P(choose)',title='Standard RL')
+
+choice1
+q1
+prob1
+```
+Generate-recover
+
+```{r}
+stanname=paste0('fit_',testmodel,'.stan')
+stanfile <- paste0(workingdir, stanname)
+model<-cmdstan_model(stanfile)
+fit <- model$variational(data = data, tol_rel_obj = 0.001, adapt_engaged=FALSE, eta=0.1)
+#fit <- model$sample(data=data,chains=2,parallel_chains=2,iter_sampling=500,iter_warmup=500)
+fit$save_object(file=paste0(workingdir,testmodel,'_fit.RDS'))
+
+
+plot(lr,fit$summary('alpha')$mean)
+cor.test(lr,fit$summary('alpha')$mean)
+
+plot(temp,fit$summary('beta')$mean)
+cor.test(temp,fit$summary('beta')$mean)
+
+confusion_matrix(original=cbind(lr,temp), estimated=cbind(fit$summary('alpha')$mean,fit$summary('beta')$mean), paramnames=c('learning rate','inv.temp'))
+```
+Lapse and sensitivity rather than temp
+
+```{r}
+#task$correct<-sample(rep(c(1,1,1,2),length(task$correct)/4))
+
+testmodel='1lr1s1lapse'
+lr<-rbeta(nsub,1,1)
+sens<-rgamma(nsub,3,1)
+lapse<-rbeta(nsub,1,10)
+
+choices<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+outcome<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+
+for (p in 1:nsub){
+  Q<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  Prob<-matrix(NA,nrow=ntrials,ncol=4) #makes a blank matrix which is ntrials * nstim (four-armed bandit so 4 stimuli)
+  
+  Q[1,]<-0 #initialise values at 0
+  
+  for (t in 1:ntrials){
+    Prob[t,]<-exp(Q[t,])/sum(exp(Q[t,]))*(1-lapse[p])+lapse[p]/4 #does the softmax
+    
+    choices[t,p]<-sample(c(1:4),size=1,prob=Prob[t,])
+    
+    outcome[t,p]<-ifelse(choices[t,p]==task[t],1,-1)
+    
+    Q[t+1,]<-Q[t,] #updates all values to what they were on the previous trial
+    Q[t+1,choices[t,p]] <- Q[t,choices[t,p]] + lr[p] * (sens[p]*outcome[t,p] - Q[t,choices[t,p]])
+  }
+}
+
+data<-list(ntrials=ntrials,
+                   nsub=nsub,
+                   nstim=4,
+                   includeTrial = rep(1,ntrials),
+                   outcome=outcome,
+                   choices=choices)
+
+
+```
+
+Plot standard learning with lapse (just does this for the last participant, which doesn't matter)
+
+```{r}
+choice2<-ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+Q<-data.frame(Q)
+
+q2<-ggplot(Q,aes(x=1:(ntrials+1)))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='Stimulus value',title='Standard RL')
+
+Prob<-data.frame(Prob)
+
+prob2<-ggplot(Prob,aes(x=1:ntrials))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='P(choose)',title='Standard RL')
+
+choice2
+q2
+prob2
+```
+Generate-recover
+
+```{r}
+stanname=paste0('fit_',testmodel,'.stan')
+stanfile <- paste0(workingdir, stanname)
+model<-cmdstan_model(stanfile)
+fit <- model$variational(data = data, tol_rel_obj = 0.001, adapt_engaged=FALSE, eta=0.1)
+#fit <- model$sample(data=data,chains=2,parallel_chains=2,iter_sampling=500,iter_warmup=500)
+fit$save_object(file=paste0(workingdir,testmodel,'_fit.RDS'))
+
+
+plot(lr,fit$summary('alpha')$mean)
+cor.test(lr,fit$summary('alpha')$mean)
+
+plot(sens,fit$summary('sens')$mean)
+cor.test(sens,fit$summary('sens')$mean)
+
+plot(lapse,fit$summary('lapse')$mean)
+cor.test(lapse,fit$summary('lapse')$mean)
+
+confusion_matrix(original=cbind(lr,sens,lapse), estimated=cbind(fit$summary('alpha')$mean,fit$summary('sens')$mean,fit$summary('lapse')$mean), paramnames=c('learning rate','sensitivity','lapse'))
+```
+
+
+Now try learning with scaled LR
+
+```{r}
+testmodel='1lr1t_lrscaling_window'
+lr<-rnorm(nsub,0,1)
+temp=rgamma(nsub,5,1)
+scaling<-rnorm(nsub,0,1)
+
+#scaling + lr <=1 (constraint) 
+
+choices<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+outcome<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+
+for (p in 1:nsub){
+
+  Q<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  Prob<-matrix(NA,nrow=ntrials,ncol=4) #makes a blank matrix which is ntrials * nstim (four-armed bandit so 4 stimuli)
+  
+  Q[1,]<-0 #initialise values at 0
+  
+  for (t in 1:ntrials){
+    Prob[t,]<-exp(Q[t,]*temp[p])/sum(exp(Q[t,]*temp[p])) #does the softmax
+    
+    choices[t,p]<-sample(c(1:4),size=1,prob=Prob[t,])
+    
+    outcome[t,p]<-ifelse(choices[t,p]==task[t],1,-1)
+    
+    if (t<10){
+      history<-sum(outcome[1:t,p]==-1)/t
+    } else {
+      history<-sum(outcome[(t-10):t,p]==-1)/10 #proportion of negative outcome trials 
+    }
+    
+    Q[t+1,]<-Q[t,] #updates all values to what they were on the previous trial
+    Q[t+1,choices[t,p]] <- Q[t,choices[t,p]] + inv.logit(lr[p]+scaling[p]*history) * (outcome[t,p] - Q[t,choices[t,p]])
+  }
+}
+
+data<-list(ntrials=ntrials,
+                   nsub=nsub,
+                   nstim=4,
+                   includeTrial = rep(1,ntrials),
+                   outcome=outcome,
+                   choices=choices)
+
+
+```
+
+Plot again
+
+```{r}
+
+choice3<-ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+Q<-data.frame(Q)
+
+q3<-ggplot(Q,aes(x=1:(ntrials+1)))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='Stimulus value',title='History/learning rate model')
+
+Prob<-data.frame(Prob)
+
+prob3<-ggplot(Prob,aes(x=1:ntrials))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='P(choose)',title='History/learning rate model')
+
+choice3
+q3
+prob3
+
+```
+
+Generate-recover
+
+```{r}
+stanname=paste0('fit_',testmodel,'.stan')
+stanfile <- paste0(workingdir, stanname)
+model<-cmdstan_model(stanfile)
+fit <- model$variational(data = data, tol_rel_obj = 0.001, adapt_engaged=FALSE, eta=0.1)
+#fit <- model$sample(data=data,chains=2,parallel_chains=2,iter_sampling=500,iter_warmup=500)
+fit$save_object(file=paste0(workingdir,testmodel,'_fit.RDS'))
+
+
+plot(lr,fit$summary('alpha')$mean)
+cor.test(lr,fit$summary('alpha')$mean)
+
+plot(temp,fit$summary('beta')$mean)
+cor.test(temp,fit$summary('beta')$mean)
+
+plot(scaling,fit$summary('scaling')$mean)
+cor.test(scaling,fit$summary('scaling')$mean)
+
+confusion_matrix(original=cbind(lr,temp,scaling), estimated=cbind(fit$summary('alpha')$mean,fit$summary('beta')$mean,fit$summary('scaling')$mean), paramnames=c('learning rate','inv.temp','scaling'))
+```
+
+
+And scaling sensitivity by history
+
+```{r}
+testmodel='1lr1s1lapse_sensscaling'
+lr<-rbeta(nsub,1,1)
+sens<-rgamma(nsub,3,1)
+lapse<-rbeta(nsub,0.5,1.5)
+
+choices<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+outcome<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+
+for (p in 1:nsub){
+
+  Q<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  Prob<-matrix(NA,nrow=ntrials,ncol=4) #makes a blank matrix which is ntrials * nstim (four-armed bandit so 4 stimuli)
+  
+  Q[1,]<-0 #initialise values at 0
+  
+  for (t in 1:ntrials){
+    Prob[t,]<-exp(Q[t,])/sum(exp(Q[t,]))*(1-lapse[p])+lapse[p]/4 #does the softmax
+    
+    choices[t,p]<-sample(c(1:4),size=1,prob=Prob[t,])
+    
+    outcome[t,p]<-ifelse(choices[t,p]==task[t],1,-1)
+    
+    if (t<10){
+      history<-sum(outcome[1:t,p]==-1)/t
+    } else {
+      history<-sum(outcome[(t-10):t,p]==-1)/10 #proportion of negative outcome trials 
+    }    
+    
+    Q[t+1,]<-Q[t,] #updates all values to what they were on the previous trial
+    Q[t+1,choices[t,p]] <- Q[t,choices[t,p]] + lr[p] * (sens[p]*history*outcome[t,p] - Q[t,choices[t,p]])
+  }
+}
+
+data<-list(ntrials=ntrials,
+                   nsub=nsub,
+                   nstim=4,
+                   includeTrial = rep(1,ntrials),
+                   outcome=outcome,
+                   choices=choices)
+
+```
+Plot again
+
+```{r}
+choice4<-ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+Q<-data.frame(Q)
+
+q4<-ggplot(Q,aes(x=1:(ntrials+1)))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='Stimulus value',title='History/sensitivity model')
+
+Prob<-data.frame(Prob)
+
+prob4<-ggplot(Prob,aes(x=1:ntrials))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='P(choose)',title='History/sensitivity model')
+
+choice4
+q4
+prob4
+
+```
+Generate-recover
+
+```{r}
+stanname=paste0('fit_',testmodel,'.stan')
+stanfile <- paste0(workingdir, stanname)
+model<-cmdstan_model(stanfile)
+fit <- model$variational(data = data, tol_rel_obj = 0.001, adapt_engaged=FALSE, eta=0.1)
+#fit <- model$sample(data=data,chains=2,parallel_chains=2,iter_sampling=500,iter_warmup=500)
+fit$save_object(file=paste0(workingdir,testmodel,'_fit.RDS'))
+
+
+plot(lr,fit$summary('alpha')$mean)
+cor.test(lr,fit$summary('alpha')$mean)
+
+plot(sens,fit$summary('sens')$mean)
+cor.test(sens,fit$summary('sens')$mean)
+
+plot(lapse,fit$summary('lapse')$mean)
+cor.test(lapse,fit$summary('lapse')$mean)
+
+confusion_matrix(original=cbind(lr,sens,lapse), estimated=cbind(fit$summary('alpha')$mean,fit$summary('sens')$mean,fit$summary('lapse')$mean), paramnames=c('learning rate','sensitivity','lapse'))
+```
+
+VMax learning 
+
+```{r}
+testmodel='1lr1adj1lapse_vmax'
+lr<-rbeta(nsub,1,1)/2
+lr_adjust<-rbeta(nsub,1,1)/2
+lapse<-rbeta(nsub,0.5,1.5)
+
+choices<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+outcome<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+
+for (p in 1:nsub){
+
+  Q<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  Prob<-matrix(NA,nrow=ntrials,ncol=4) #makes a blank matrix which is ntrials * nstim (four-armed bandit so 4 stimuli)
+  
+  Q[1,]<-0 #initialise values at 0
+  
+  for (t in 1:ntrials){
+    Prob[t,]<-exp(Q[t,])/sum(exp(Q[t,]))*(1-lapse[p])+lapse[p]/4 #does the softmax
+    
+    choices[t,p]<-sample(c(1:4),size=1,prob=Prob[t,])
+    
+    outcome[t,p]<-ifelse(choices[t,p]==task[t],1,-1)
+    
+    if(t>2){
+      if(which.max(Q[t,])!=which.max(Q[t-1,])){
+        learning=lr[p] + lr_adjust[p]
+      } else {
+        learning=lr[p]
+      }
+    } else {
+      learning=lr[p]
+    }
+    
+    Q[t+1,]<-Q[t,] #updates all values to what they were on the previous trial
+    Q[t+1,choices[t,p]] <- Q[t,choices[t,p]] + learning * (outcome[t,p] - Q[t,choices[t,p]])
+    }
+}
+
+data<-list(ntrials=ntrials,
+                   nsub=nsub,
+                   nstim=4,
+                   includeTrial = rep(1,ntrials),
+                   outcome=outcome,
+                   choices=choices)
+
+
+```
+Plot again
+
+```{r}
+choice5<-ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+Q<-data.frame(Q)
+
+q5<-ggplot(Q,aes(x=1:(ntrials+1)))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='Stimulus value',title='Vmax model')
+
+Prob<-data.frame(Prob)
+
+prob5<-ggplot(Prob,aes(x=1:ntrials))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='P(choose)',title='Vmax model')
+
+choice5
+q5
+prob5
+```
+
+Generate-recover
+```{r}
+stanname=paste0('fit_',testmodel,'.stan')
+stanfile <- paste0(workingdir, stanname)
+model<-cmdstan_model(stanfile)
+fit <- model$variational(data = data, tol_rel_obj = 0.001, adapt_engaged=FALSE, eta=0.1)
+#fit <- model$sample(data=data,chains=2,parallel_chains=2,iter_sampling=500,iter_warmup=500)
+fit$save_object(file=paste0(workingdir,testmodel,'_fit.RDS'))
+
+
+plot(lr,fit$summary('alpha')$mean)
+cor.test(lr,fit$summary('alpha')$mean)
+
+plot(lr_adjust,fit$summary('alpha_adj')$mean)
+cor.test(lr_adjust,fit$summary('alpha_adj')$mean)
+
+plot(lapse,fit$summary('lapse')$mean)
+cor.test(lapse,fit$summary('lapse')$mean)
+
+confusion_matrix(original=cbind(lr,lr_adjust,lapse), estimated=cbind(fit$summary('alpha')$mean,fit$summary('alpha_adj')$mean,fit$summary('lapse')$mean), paramnames=c('learning rate','adjustment','lapse'))
+```
+Pearce-Hall learning
+
+```{r}
+testmodel='1lr1a1t'
+lr<-rbeta(nsub,1,1)
+associability<-rbeta(nsub,1,1)
+temp<-rgamma(nsub,3,1)
+
+choices<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+outcome<-matrix(NA,ntrials,nsub) #makes a blank vector which is ntrials by nsub in dimension
+
+for (p in 1:nsub){
+
+  Q<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  associability_value<-matrix(NA,nrow=ntrials+1,ncol=4) #makes a blank matrix which is ntrials+1 (so last trial update works) * nstim (four-armed bandit so 4 stimuli)
+  Prob<-matrix(NA,nrow=ntrials,ncol=4) #makes a blank matrix which is ntrials * nstim (four-armed bandit so 4 stimuli)
+  
+  Q[1,]<-0 #initialise values at 0
+  associability_value[1,]<-1 #initialise at 1
+  
+  for (t in 1:ntrials){
+    Prob[t,]<-exp(Q[t,]*temp[p])/sum(exp(Q[t,]*temp[p])) #does the softmax
+    
+    choices[t,p]<-sample(c(1:4),size=1,prob=Prob[t,])
+    
+    outcome[t,p]<-ifelse(choices[t,p]==task[t],1,-1)
+    
+    prediction_error=outcome[t,p] - Q[t,choices[t,p]]
+    associability_value[t+1,]<-associability_value[t,] # updates all values to previous trial
+    associability_value[t+1,choices[t,p]] <- (1-associability[p])*associability_value[t,choices[t,p]] + associability[p]*abs(prediction_error)
+    if (associability_value[t+1,choices[t,p]]>1) associability_value[t+1,choices[t,p]]<-1
+    if (associability_value[t+1,choices[t,p]]<0.05) associability_value[t+1,choices[t,p]]<-0.05
+    Q[t+1,]<-Q[t,] #updates all values to what they were on the previous trial
+    Q[t+1,choices[t,p]] <- Q[t,choices[t,p]] + lr[p] * associability_value[t,choices[t,p]] * prediction_error
+    }
+}
+
+data<-list(ntrials=ntrials,
+                   nsub=nsub,
+                   nstim=4,
+                   includeTrial = rep(1,ntrials),
+                   outcome=outcome,
+                   choices=choices)
+
+
+```
+Plot again
+
+```{r}
+choice6<-ggplot(pivot_longer(data.frame(choices),starts_with('X')),aes(x=value))+
+  geom_histogram(stat='count')
+
+Q<-data.frame(Q)
+
+q6<-ggplot(Q,aes(x=1:(ntrials+1)))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='Stimulus value',title='Pearce-Hall model')
+
+Prob<-data.frame(Prob)
+
+prob6<-ggplot(Prob,aes(x=1:ntrials))+
+  geom_line(aes(y=X1),colour='red')+
+  geom_line(aes(y=X2),colour='blue')+
+  geom_line(aes(y=X3),colour='green')+
+  geom_line(aes(y=X4),colour='orange')+
+  labs(x='Trial number',y='P(choose)',title='Pearce-Hall model')
+
+choice6
+q6
+prob6
+```
+
+Generate-recover
+```{r}
+stanname=paste0('fit_',testmodel,'.stan')
+stanfile <- paste0(workingdir, stanname)
+model<-cmdstan_model(stanfile)
+fit <- model$variational(data = data, tol_rel_obj = 0.001, adapt_engaged=FALSE, eta=0.1)
+#fit <- model$sample(data=data,chains=2,parallel_chains=2,iter_sampling=500,iter_warmup=500)
+fit$save_object(file=paste0(workingdir,testmodel,'_fit.RDS'))
+
+
+plot(lr,fit$summary('alpha')$mean)
+cor.test(lr,fit$summary('alpha')$mean)
+
+plot(associability,fit$summary('associability')$mean)
+cor.test(associability,fit$summary('associability')$mean)
+
+plot(temp,fit$summary('beta')$mean)
+cor.test(temp,fit$summary('beta')$mean)
+
+confusion_matrix(original=cbind(lr,associability,temp), estimated=cbind(fit$summary('alpha')$mean,fit$summary('associability')$mean,fit$summary('beta')$mean), paramnames=c('learning rate','associability','inv.temp'))
+```
+
+

@@ -1,0 +1,196 @@
+---
+title: "Exploratory Analysis: Examining How Negative Outcome Frequency Influences Learning Rates Based on Harada-Laszlo et al. (2023)"
+author: "Jake Scharago"
+output: 
+html_document:
+  toc: true
+  toc_float: true
+  theme: flatly
+---
+
+```{r}
+#| include: false
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+library(tidyverse)
+library(ggplot2)
+library(knitr)
+```
+
+```{r}
+data <- read.csv(file.choose())
+cat("Data Overview\n")
+cat("Total Participants (N):", nrow(data), "\n")
+cat("Total Columns:", ncol(data), "\n\n")
+```
+# Inspect Dataset to look for key variables
+
+```{r}
+data |> select(
+  win_stay,
+  lose_shift,
+  bandit_score,
+  total_catastrophizing,
+  total_gad7,
+  digit_span_numeric,
+  number_solved,
+  age
+) |> 
+  glimpse()
+# Each of the 226 rows represents one participant (summary data rather trial-by-trial logs). Have to check for missing variables.
+```
+```{r}
+missing_tbl <- data |> 
+  select(
+  win_stay,
+  lose_shift,
+  bandit_score,
+  total_catastrophizing,
+  total_gad7,
+  digit_span_numeric,
+  number_solved,
+  age
+) |> 
+summarise(across(everything(), ~sum(is.na(.)))) |> 
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "missing_count"
+  ) |> 
+mutate(percent_missing = round((missing_count / nrow(data)) * 100, 2))
+kable(missing_tbl, caption = "Missing Data")
+# percentage missing is under 1% (1 NA in total_catastrophizing, 2 NA in total_gad7, and 0 NA in the task variables). 
+```
+```{r}
+# win_stay: decision-making after positive outcomes (rewards)
+# lose_shift: decision-making after negative outcomes (rewards)
+
+summary_stats <- data |> 
+  summarise(
+    Mean_Lose_Shift = mean(lose_shift, nq.rm = TRUE), 
+    SD_Lose_Shift = sd(lose_shift, na.rm = TRUE),
+    Mean_Win_Stay = mean(win_stay, na.rm = TRUE),
+    SD_Win_Stay = sd(win_stay, na.rm = TRUE),
+    Mean_Bandit_Score = mean(bandit_score, na.rm = TRUE),
+    SD_Bandit_Score = sd(bandit_score, na.rm = TRUE)
+  )
+kable(round(summary_stats, 3), caption = "Outcome Processing & Task Score")
+```
+```{r}
+#| fig-width: 9
+#| fig-height: 5
+# Inspect distributions of all the variables
+data |> 
+  select(
+    win_stay,
+    lose_shift,
+    bandit_score,
+    total_catastrophizing,
+    total_gad7, 
+    digit_span_numeric,
+    number_solved,
+    age
+) |> 
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "value"
+  ) |> 
+  ggplot(aes(x=value)) +
+  geom_histogram(bins = 20, fill = "lightsteelblue3", color = "white") + 
+  facet_wrap(~ variable, scales = "free", ncol = 4) +
+  labs(
+    title = "Distributions of Variables",
+    x = "Value",
+    y = "Participant Count"
+  )
+# bandit_score and number_solved are almost bell-shaped, showing the possibly of linear regression and paired t-tests.
+```
+
+Statistical Analysis 1: Positive vs. Negative Outcome 
+# Paired t-test comparing response to wins (win_stay) vs. negative outcomes (lose_shift)
+
+```{r}
+ttest_res <- t.test(data$win_stay, data$lose_shift, paired = TRUE)
+
+cat("\nPAIRED T-TEST: WIN-STAY vs. LOSE-SHIFT\n")
+print(ttest_res)
+
+# Participants repeated a winning choice significantly more often than they switched after 0-point outcome
+```
+
+Statistical Analysis 2: Does Negative Outcome Sensitivity Predict Score? 
+# Multiple Linear Regression predicting overall task score (bandit_score) from lose_shift and win_stay
+
+```{r}
+model_score <- lm(bandit_score ~ lose_shift + win_stay, data = data)
+
+cat("\nREGRESSION: TASK SCORE ~ LOSE-SHIFT + WIN-STAY\n")
+summary(model_score)
+
+# Print 95% Confidence Intervals for Regression Coefficients
+cat("\n95% Confidence Intervals:\n")
+print(confint(model_score))
+
+# Both predictors are statistically significant, Higher lose_shift sensitivity predicts a lower total bandit_score, whereas higher win_stay predicts a higher total score
+```
+Statistical Analysis 3: Individual Differences in Negative Outcome Shift 
+# Multiple regression assessing if catastrophizing and cognitive scores predict lose-shift rate
+
+```{r}
+model_indiv <- lm(lose_shift ~ total_catastrophizing + total_gad7 + 
+digit_span_numeric + number_solved + age, data = data)
+
+cat("\nREGRESSION: LOSE-SHIFT ~ CATASTROPHIZING & COVARIATES\n")
+summary(model_indiv)
+
+# No Significance: None of the individual-difference variables (total_catastrophizing, total_gad7, digit_numeric_span, number_solved, or age) significantly predicted lose_shift rates. Visualizations will focus on win_stay vs. lose_shift and the cost of over-reacting to negative outcomes (lose_shift vs. bandit_score).
+```
+
+7. Visualizations
+
+```{r}
+# Plot 1: Outcome Sensitivity Comparison (Win-Stay vs. Lose-Shift)
+plot_data_long <- data %>%
+  pivot_longer(cols = c(win_stay, lose_shift), 
+               names_to = "Feedback_Type", 
+               values_to = "Proportion") %>%
+  mutate(Feedback_Type = ifelse(Feedback_Type == "win_stay", 
+"Win-Stay (Positive)", 
+"Lose-Shift (Negative)"))
+
+p1 <- ggplot(plot_data_long, aes(x = Feedback_Type, y = Proportion, fill = Feedback_Type)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 16, outlier.alpha = 0.5) +
+  stat_summary(fun = mean, geom = "point", shape = 18, size = 4, color = "black") +
+  scale_fill_manual(values = c("Lose-Shift (Negative)" = "lightsteelblue2", 
+                               "Win-Stay (Positive)" = "seagreen3")) +
+  labs(
+    title = "Behavioral Response: Wins vs. Negative Outcomes",
+    subtitle = "Diamonds represent sample means; higher values indicate stronger behavioral reactivity",
+    x = "Feedback Type",
+    y = "Proportion of Trials"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+
+# Plot 2: Relationship Between Lose-Shift Sensitivity and Overall Task Performance
+p2 <- ggplot(data, aes(x = lose_shift, y = bandit_score)) +
+  geom_point(alpha = 0.6, color = "black") +
+  geom_smooth(method = "lm", color = "maroon2", fill = "maroon2", alpha = 0.2) +
+  labs(
+    title = "Impact of Negative Outcome Sensitivity on Task Performance",
+    subtitle = "Excessive switching following non-rewards correlates with lower total task score",
+    x = "Lose-Shift Proportion (Negative Outcome Sensitivity)",
+    y = "Total Bandit Task Score (Points)"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+```{r}
+# Display plots
+print(p1)
+print(p2)
+```

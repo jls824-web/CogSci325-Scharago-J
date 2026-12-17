@@ -1,0 +1,178 @@
+---
+title: "Learning from Setbacks: How Negative Outcome Sensitivity Shapes Decision-Making"
+author: "Jake Scharago"
+format:
+  pdf:
+    toc: false
+    number-sections: false
+  html:
+    theme: flatly
+    toc: false
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+library(tidyverse)
+library(knitr)
+```
+```{r}
+theme_set(
+  theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(face = "bold"),
+      plot.title.position = "plot",
+      plot.caption.position = "plot",
+      plot.caption = element_text(hjust = 0, color = "gray40")
+    )
+)
+```
+```{r}
+data <- read.csv("cleaned_data.csv")
+n_total <- nrow(data)
+mean_ws_pct <- round(mean(data$win_stay, na.rm = TRUE) * 100, 1)
+mean_ls_pct <- round(mean(data$lose_shift, na.rm = TRUE) * 100, 1)
+mean_score <- round(mean(data$bandit_score, na.rm = TRUE), 1)
+```
+
+```{r}
+# Exact analyses from exploratory analysis
+ttest_res <- t.test(data$win_stay, data$lose_shift, paired = TRUE)
+model_score <- lm(bandit_score ~ lose_shift + win_stay, data = data)
+model_indiv <- lm(
+  lose_shift ~ total_catastrophizing + total_gad7 +
+    digit_span_numeric + number_solved + age,
+  data = data
+)
+
+score_ci <- confint(model_score)
+```
+## **Research Question: Why Do Setbacks Change How We Decide?**
+
+Imagine picking between four neighborhood restaurants for lunch every day. Even the best restaurant has an occasional off day, and every few weeks the chefs secretly switch kitchens. To get the best meals over time, you have to learn from experience without over-reacting to a single bad lunch.
+
+This everyday dilemma captures our central research question: How does sensitivity to negative outcomes influence learning and overall decision-making performance, and do psychological traits like catastrophizing or anxiety drive people to over-react to setbacks? Understanding how people adapt or over-correct after disappointing feedback offers insight into behavioral flexibility and mental health conditions such as anxiety and depression.
+
+## **Data Source**
+
+This analysis uses publicly available data from Harada-Laszlo et al. (2023)[^1], downloaded from the NIMH OpenCogData repository. The original researchers recruited English-fluent adults aged 18–60 living in the UK or US via Prolific, and participants completed the study online. Individuals were excluded if they reported color blindness, uncorrected vision impairment, head injury, or a history of mild cognitive impairment or dementia. Participants earned a base rate of £7.50/hour plus a performance-based cash bonus, with sessions lasting approximately 26 minutes.
+
+## **Study Design**
+
+The cleaned dataset (cleaned_data.csv) contains `r n_total` participant-level summary records (the published paper's computational modeling focused on 211 participants after excluding sessions with excessive timeouts or repetitive clicking). Each participant completed three components:
+
+**1. 200-Round "Four-Armed Bandit" Restaurant Game:** On each round, players had 5 seconds to choose one of four restaurants. Picking the currently best restaurant yielded +1 point 50%–75% of the time, while picking any other restaurant or catching the best restaurant on an off day yielded 0 points. Every 25 rounds, the best restaurant secretly changed without warning, forcing players to balance between choosing known rewards and exploring new options.
+
+**2. Cognitive Assessments:** A forward digit span task (memorizing 3- to 8-digit sequences) as a proxy for working memory, and a 4-minute Abstract Reasoning Task (pattern-completion puzzles) as a proxy for fluid intelligence.
+
+**3. Mental Health Questionnaires:** Including the 24-item Self-Report Catastrophizing Questionnaire (scores 24–120) and the 7-item Generalized Anxiety Disorder scale (GAD-7).
+
+[^1]: Harada-Laszlo, M., Talwar, A., Robinson, O. J., & Pike, A. C. (2023). A Series of Unfortunate Events: Do those who catastrophize learn more after negative outcomes? Data retrieved from NIMH OpenCogData (https://nimh-dsst.github.io/OpenCogData/).
+
+\newpage
+### **Finding 1: People Tend to Stick More Strongly to Wins Than Losses**
+
+To compare how people react to positive versus negative feedback, I tested the difference between Win-Stay (repeating a choice after earning +1 point) and Lose-Shift (switching choices after earning 0 points). Across all participants, behavior noticeably differed with participants repeated a winning choice `r mean_ws_pct`% of the time, compared to switching after a 0-point outcome `r mean_ls_pct`% of the time, a statistically significant difference.
+
+```{r}
+#| fig-align: center
+#| fig-width: 7
+#| fig-height: 4.5
+#| fig-cap: "Comparison of Win-Stay (positive feedback) and Lose-Shift (negative feedback) proportions across 200 trials. Black diamonds represent group means."
+plot_data_long <- data |>
+  pivot_longer(
+    cols = c(win_stay, lose_shift),
+    names_to = "Feedback_Type",
+    values_to = "Proportion"
+  ) |>
+  mutate(
+    Feedback_Type = ifelse(
+      Feedback_Type == "win_stay",
+      "Win-Stay (Positive)",
+      "Lose-Shift (Negative)"
+    )
+  )
+
+ggplot(plot_data_long, aes(x = Feedback_Type, y = Proportion, fill = Feedback_Type)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 16, outlier.alpha = 0.5) +
+  stat_summary(fun = mean, geom = "point", shape = 18, size = 4, color = "black") +
+  scale_fill_manual(
+    values = c(
+      "Lose-Shift (Negative)" = "lightsteelblue2",
+      "Win-Stay (Positive)" = "seagreen3"
+    )
+  ) +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(
+    title = "Behavioral Response: Wins vs. Negative Outcomes",
+    subtitle = "Diamonds represent sample means; higher values indicate stronger behavioral reactivity",
+    caption = "Source: Harada-Laszlo et al. (2023) via NIMH OpenCogData",
+    x = "Feedback Type",
+    y = "Proportion of Trials"
+  ) +
+  theme(legend.position = "none")
+```
+\newpage
+### **Finding 2: Over-Reacting to Negative Outcomes Hurts Task Performance**
+
+In a probabilistic task where even the best restaurant occasionally gives 0 points, switching immediately after every setback can backfire. A multiple linear regression predicting total task score.
+(bandit_score ~ lose_shift + win_stay) confirmed that higher Lose-Shift rates significantly predicted lower total scores (b = `r round(coef(model_score)["lose_shift"], 2)`, 95% CI [`r round(score_ci["lose_shift", 1], 2)`, `r round(score_ci["lose_shift", 2], 2)`], p < 0.001), while higher Win-Stay rates predicted higher total scores (b = `r round(coef(model_score)["win_stay"], 2)`, 95% CI [`r round(score_ci["win_stay", 1], 2)`, `r round(score_ci["win_stay", 2], 2)`], p < 0.001). Constantly pivoting after single setbacks prevented participants from sticking with high-yield restaurants long enough to accumulate points.
+
+```{r}
+#| fig-align: center
+#| fig-width: 7
+#| fig-height: 4.5
+#| fig-cap: "Relationship between Lose-Shift proportion (negative outcome sensitivity) and total Bandit Task score across 200 rounds."
+ggplot(data, aes(x = lose_shift, y = bandit_score)) +
+  geom_point(alpha = 0.6, color = "black") +
+  geom_smooth(method = "lm", color = "maroon2", fill = "maroon2", alpha = 0.2) +
+  scale_x_continuous(limits = c(0, 1)) +
+  labs(
+    title = "Impact of Negative Outcome Sensitivity on Task Performance",
+    subtitle = "Excessive switching following non-rewards correlates with lower total task score",
+    caption = "Source: Harada-Laszlo et al. (2023) via NIMH OpenCogData",
+    x = "Lose-Shift Proportion (Negative Outcome Sensitivity)",
+    y = "Total Bandit Task Score (Points)"
+  )
+```
+\newpage
+### **Finding 3: Catastrophizing Did Not Explain Lose-Shift Over-Reaction**
+
+To test whether psychological or cognitive traits explain why some people switch more after setbacks, I ran a multiple regression predicting lose_shift from catastrophizing (total_catastrophizing), anxiety (total_gad7), working memory (digit_span_numeric), fluid intelligence (number_solved), and age. None of these predictors reached statistical significance (all p > 0.05), aligning with Harada-Laszlo et al.'s (2023) finding that catastrophizing does not alter reinforcement learning rates in a low-stakes, 0-point computer game.
+
+```{r}
+results_tbl <- tibble(
+  Analysis = c(
+    "Win-Stay vs. Lose-Shift (Paired t-test)",
+    "Lose-Shift -> Bandit Score (Regression)",
+    "Win-Stay -> Bandit Score (Regression)",
+    "Catastrophizing -> Lose-Shift (Regression)"
+  ),
+  Result = c(
+    paste0(mean_ws_pct, "% vs. ", mean_ls_pct, "% (p < 0.001)"),
+    paste0("b = ", round(coef(model_score)["lose_shift"], 2), " (p < 0.001)"),
+    paste0("b = ", round(coef(model_score)["win_stay"], 2), " (p < 0.001)"),
+    paste0("b = ", round(coef(model_indiv)["total_catastrophizing"], 4), " (p > 0.05)")
+  ),
+  Takeaway = c(
+    "Rewards anchor behavior more strongly than setbacks",
+    "Excessive switching after 0-point trials lowers total score",
+    "Sticking with winning options boosts total score",
+    "Catastrophizing did not predict switching in this task"
+  )
+)
+
+kable(results_tbl, caption = "Summary of Behavioral and Regression Findings")
+```
+## **Conclusion & Future Directions**
+
+These results show that patience outperforms impulsive shifting because people anchor more strongly to rewards than setbacks, and those who over-react to single 0-point outcomes earn fewer points overall (`r mean_score` points on average). At the same time, the lack of a linear link between catastrophizing and Lose-Shift behavior points to three clear next steps for future research:
+
+**1. Test Real Losses, Not Just 0 Points:** Future tasks should use explicit point deductions or real monetary losses under time pressure to see if genuine threat triggers catastrophic learning shifts.
+
+**2. Separate Good News from Bad News:** Dual-learning-rate models (one speed for rewards, one for losses) can test whether catastrophizers update specifically faster after bad news.
+
+**3. Look for Distinct Subgroups:** Subgroup clustering can test whether catastrophizers split into "over-reactors" (who switch constantly) versus "freezers" (who stick rigidly to familiar choices).
+
